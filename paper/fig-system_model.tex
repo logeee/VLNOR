@@ -1,0 +1,31 @@
+\begin{figure}[t]
+    \centering
+    \begin{tikzpicture}[
+        node distance=5mm and 5mm,
+        block/.style={draw, rounded corners=1pt, align=center, font=\scriptsize, minimum height=6mm, minimum width=13mm},
+        arrow/.style={-{Latex[length=2mm]}, line width=0.35pt},
+        cloud/.style={draw, rounded corners=1pt, align=center, font=\scriptsize, minimum height=7mm, minimum width=18mm, fill=gray!10}
+    ]
+        \node[block] (robot1) {Robot 1\\local observations};
+        \node[block, below=of robot1] (robot2) {Robot 2\\local observations};
+        \node[block, below=of robot2] (robot3) {Robot $R$\\local observations};
+
+        \node[block, right=8mm of robot2, minimum width=20mm] (map) {RescueBrain\\belief $\mathcal{D}_t$};
+        \node[block, right=8mm of map, minimum width=18mm] (scheduler) {Assignment\\and query};
+        \node[cloud, above=6mm of scheduler] (cloud) {Cloud model\\correction};
+        \node[block, below=6mm of scheduler, minimum width=20mm] (nav) {Safe exploration\\commands};
+
+        \draw[arrow] (robot1.east) -- node[above, font=\scriptsize] {$\xi_{1,t}$} (map.west);
+        \draw[arrow] (robot2.east) -- node[above, font=\scriptsize] {$\xi_{2,t}$} (map.west);
+        \draw[arrow] (robot3.east) -- node[below, font=\scriptsize] {$\xi_{R,t}$} (map.west);
+        \draw[arrow] (map.east) -- node[above, font=\scriptsize] {$I,p,h,\sigma$} (scheduler.west);
+        \draw[arrow] (scheduler.north) -- node[right, font=\scriptsize] {$z_{f,t}$} (cloud.south);
+        \draw[arrow] (cloud.south west) -- node[left, font=\scriptsize] {delayed correction} (map.north east);
+        \draw[arrow] (scheduler.south) -- (nav.north);
+        \draw[arrow] (nav.west) -- ++(-14mm,0) |- (robot3.west);
+        \draw[arrow] (nav.west) -- ++(-14mm,0) |- (robot2.west);
+        \draw[arrow] (nav.west) -- ++(-14mm,0) |- (robot1.west);
+    \end{tikzpicture}
+    \caption{RescueBrain system view. Robots update a shared belief map; the scheduler assigns frontiers and queries the cloud only for assignment-critical corrections.}
+    \label{fig:system_model}
+\end{figure}

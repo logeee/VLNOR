@@ -1,0 +1,737 @@
+\documentclass[10pt,journal,compsoc,twocolumn]{IEEEtran}
+
+\usepackage{stmaryrd}
+\usepackage{amsfonts}
+\usepackage{mathrsfs,amsmath}
+\usepackage{amssymb}
+\usepackage{makeidx}
+\usepackage{multirow}
+\usepackage{algorithmic}
+\usepackage{bm}
+\usepackage{setspace}
+\usepackage{amsthm}
+\usepackage{empheq}
+\usepackage{booktabs}
+\usepackage[ruled,linesnumbered,vlined]{algorithm2e}
+\newcommand\mycommfont[1]{\footnotesize\ttfamily\textcolor{blue}{#1}}
+\SetCommentSty{mycommfont}
+\usepackage{color}
+\usepackage{enumerate}
+\usepackage[left=0.65in, right=0.65in, top=0.7in, bottom = 0.98in]{geometry}
+\usepackage{makecell}
+\usepackage{threeparttable}
+\usepackage{tabularx}
+\usepackage{subcaption}
+\usepackage{array}
+\usepackage[font=footnotesize]{caption}
+\usepackage{ifpdf}
+\usepackage{cite}
+\ifCLASSINFOpdf
+   \usepackage[pdftex]{graphicx}
+\else
+\fi
+\usepackage[percent]{overpic}
+\usepackage{tikz,pgfplots,filecontents}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,patterns}
+\usepgfplotslibrary{fillbetween}
+\pgfplotsset{width=8.6cm, height=5cm, compat=1.9}
+\usepackage{url}
+\usepackage{hyperref}
+
+\makeatletter
+\let\NAT@parse\undefined
+\makeatother
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{definition}{Definition}
+\newtheorem{corollary}[theorem]{Corollary}
+\newtheorem{remark}[theorem]{Remark}
+\newtheorem*{pf}{Proof}
+
+\newcommand{\tabincell}[2]{\begin{tabular}{@{}#1@{}}#2\end{tabular}}
+\hyphenation{}
+\IEEEoverridecommandlockouts
+\renewcommand\thepage{}
+\allowdisplaybreaks
+\pagenumbering{arabic}
+
+\title{Cloud-Assisted Cooperative Fog-of-War Exploration for Quadruped Search-and-Rescue Robots}
+
+\begin{document}
+
+\author{Zhanwei~Yu%
+\thanks{Manuscript under preparation.}
+}
+
+\IEEEtitleabstractindextext{%
+\begin{abstract}
+We study cooperative search and rescue in an unknown disaster building, where quadruped robots must reveal a fog-of-war map and detect victims under time, safety, and communication constraints. Each robot receives local observations that update four beliefs: which frontiers can reveal new space, which frontiers are semantically relevant to the language instruction, which frontiers are likely to lead to victims, and which frontiers are risky. A cloud vision-language model can provide stronger semantic judgment than the onboard model, but its response is delayed, capacity-limited, and unreliable under degraded connectivity. The key question is therefore not whether the cloud model is more accurate on average, but how physical exploration and delayed cloud cognition should be jointly scheduled. We formulate this as an online cloud-assisted cooperative semantic exploration problem. The system knows only the current revealed map, frontier set, robot states, observation feedback, local semantic beliefs, pending cloud responses, and latency estimates; it does not know the complete building, future observations, or victim location. The resulting offline problem contains team orienteering as a special case and is NP-hard. To obtain an implementable policy, we solve a short-horizon problem at each decision epoch and relax the coupling between robot frontier visitation and cloud cognition requests. This yields two classical subproblems: a shortest-path-based robot assignment problem and a top-$K$/knapsack cloud-query problem, coordinated by Lagrange multipliers updated with a subgradient rule. A receding-horizon wrapper executes only the first decision, receives new robot feedback, updates the shared disaster belief, and repeats. Concrete sensors such as LiDAR, camera-based VLN, and life detection are treated as simulation or system instantiations of the abstract observation model.
+\end{abstract}
+
+\begin{IEEEkeywords}
+    Multi-robot exploration, emergency robotics, cloud-device intelligence, vision-language navigation, online optimization.
+\end{IEEEkeywords}
+}
+
+\maketitle
+\IEEEdisplaynontitleabstractindextext
+\IEEEpeerreviewmaketitle
+
+%-------------------------------------------------------------------------------------------------
+\section{Introduction}
+
+Quadruped robots are becoming increasingly attractive for emergency search and rescue because they can traverse cluttered indoor spaces, stairs, and narrow passages that are difficult for wheeled robots. In a fire or disaster response scenario, a human rescuer may command a team of robots using natural language, for example, ``search the rooms near the stairwell'' or ``find a person wearing red on the second floor''. Vision-language navigation (VLN) is useful in this interface because it connects language instructions, visual observations, and navigation actions~\cite{anderson2018r2r,krantz2020vlnce,cheng2024navila}.
+
+The main task, however, is not classical instruction following. At deployment time, the building layout, victim location, blocked passages, and local hazards are unknown. The robots must first reveal the map. Each robot therefore returns local feedback that can be abstracted into map revelation, semantic evidence, target evidence, and safety evidence. In a concrete simulator or robot system, these feedback streams may come from LiDAR, cameras, thermal or acoustic sensors, and life-detection devices. In the optimization model, we keep the abstraction at the belief level.
+
+This leads to a cleaner view of the problem. The robots are not simply executing VLN trajectories; they are cooperatively exploring an unknown disaster scene. The decision at each time is which frontiers should be visited by which robots, and which frontiers deserve delayed cloud semantic correction. The cloud model is not a remote driver. It is a limited shared semantic resource. It should be coupled to frontiers whose correction can affect consequential exploration decisions.
+
+It is important to distinguish two objectives. If the only goal is to eventually explore the entire building, then semantic reasoning and cloud cognition have limited value: every region must be visited sooner or later, and the dominant problem is to reduce travel time and duplicate exploration. Emergency search is different. The primary goal is to find victims early while still expanding the known map safely. Therefore, the order in which the fog is opened matters. A frontier that is likely to lead to a stairwell, office area, exit, or target-related scene should be explored earlier than a frontier that merely reveals a small irrelevant space. In this sense, the proposed system is not designed to blindly sweep the whole building as fast as possible; it is designed to open the most rescue-relevant parts of the unknown map first.
+
+The central tradeoff is therefore whether to move now under noisy onboard
+beliefs or spend scarce cloud capacity on a delayed semantic correction.
+Exploring immediately expands the known map and may detect a victim sooner, but a weak onboard model may assign robots to semantically wrong or risky frontiers. Waiting for the cloud may prevent a wrong semantic choice, but it consumes time and limited cloud capacity. Querying the cloud asynchronously allows the robot to keep probing safely, but the returned result may arrive after the frontier decision has already lost value.
+
+The main insight of this paper is that uncertainty alone is not the right trigger for cloud usage. The cloud should not spend inference on a visually ambiguous frontier unless that semantic correction can be coupled to a meaningful robot decision. We capture this through a simple coupling constraint: a frontier can be queried by the cloud only if it is supported by the physical exploration plan. Relaxing this constraint gives a price for each frontier, which coordinates whether robots should move toward it and whether the cloud should spend cognition on it.
+
+In this paper, we formulate cloud-assisted cooperative fog-of-war exploration as an online optimization problem. At any time, the system knows only the revealed map, frontier set, robot states, observation feedback, local semantic beliefs, pending cloud requests, and latency estimates. The complete building, future observations, and true victim location are unknown. This information structure is important: the deployable policy is non-clairvoyant, while an offline hindsight problem is used only as a diagnostic upper bound.
+
+The contributions of this paper are summarized as follows.
+\begin{enumerate}
+    \item We formulate emergency search as a cloud-assisted cooperative fog-of-war exploration problem in which robot feedback updates map information, semantic relevance, victim belief, and safety risk.
+    \item We define a non-clairvoyant information structure that separates what is known online from hidden building structure, future observations, and true victim location.
+    \item We show that the offline problem is NP-hard by reduction from team orienteering, which motivates an online decomposition rather than a monolithic optimizer.
+    \item We decompose the deployable controller by relaxing the coupling between physical exploration and cloud cognition, yielding two classical subproblems: robot frontier assignment and cloud-query selection.
+    \item We propose a Lagrangian-decomposed receding-horizon algorithm that updates frontier prices by subgradient iterations and executes only the first non-clairvoyant decision before re-planning.
+\end{enumerate}
+
+%-------------------------------------------------------------------------------------------------
+\section{Related Work}
+
+VLN has been extensively studied for instruction following in visual environments~\cite{anderson2018r2r,krantz2020vlnce}. Recent works have moved toward continuous environments, zero-shot navigation, and legged robot deployment. For example, VLFM builds vision-language frontier maps for zero-shot semantic navigation~\cite{yokoyama2023vlfm}, while NaVILA studies legged robot vision-language-action navigation~\cite{cheng2024navila}. These works show the promise of foundation models for semantic navigation, but they do not focus on allocating delayed cloud cognition under emergency constraints.
+
+Cloud-device collaborative vision-language systems have also received attention. Some works investigate delayed cloud responses or large-small model collaboration~\cite{qian2025edgevlm,hirose2026asyncvla,wang2025clash}. These systems demonstrate that local and remote models can complement each other. Our focus is different: we model cloud VLN as an explicit delayed cognition resource, where requests should be scheduled according to their expected value for search-and-rescue decisions.
+
+Multi-robot semantic navigation has been studied with global planners and common-sense reasoning~\cite{yu2023conavgpt}. Frontier-based exploration and informative path planning provide classical tools for revealing unknown maps. Our focus is the coupling between these tools and cloud-device semantic cognition: robots must allocate both physical exploration effort and delayed cloud correction effort. This creates an operations research problem in which a cloud query spent on one frontier may prevent another robot from receiving timely cognition at a more consequential frontier.
+
+%-------------------------------------------------------------------------------------------------
+\section{System Model and Problem Formulation}\label{sec:model}
+
+\input{fig-system_model}
+\input{fig-tradeoff}
+
+\subsection{Robots and Observation Model}
+
+We consider a team of quadruped robots denoted by $\mathcal{R}=\{1,2,\dots,R\}$. Time is slotted and denoted by $\mathcal{T}=\{0,1,\dots,T\}$. The rescuer provides a language instruction $u$, such as ``find a trapped person near the stairwell''. The detailed sensor stack is not fixed in the optimization model. Instead, after robot $r$ acts at time $t$, its local perception is summarized by an observation tuple
+\begin{equation}
+    o_{r,t}
+    =
+    \left(
+    \Delta\mathcal{G}_{r,t},
+    y^{\rm sem}_{r,t},
+    y^{\rm tar}_{r,t},
+    y^{\rm risk}_{r,t}
+    \right),
+\end{equation}
+where
+\begin{itemize}
+    \item $\Delta\mathcal{G}_{r,t}$ is the map revelation feedback;
+    \item $y^{\rm sem}_{r,t}$ is semantic evidence relevant to instruction $u$;
+    \item $y^{\rm tar}_{r,t}$ is target or victim evidence;
+    \item $y^{\rm risk}_{r,t}$ is safety or traversal-risk evidence.
+\end{itemize}
+This abstraction can later be instantiated by LiDAR for $\Delta\mathcal{G}_{r,t}$, camera-based VLN for $y^{\rm sem}_{r,t}$, and life-detection sensors for $y^{\rm tar}_{r,t}$. The local quadruped controller handles locomotion and obstacle avoidance. The optimization layer assigns high-level exploration commands, such as visiting a frontier, checking a room, or holding position while a cloud response is pending.
+
+In this paper, VLN is used as a language-conditioned frontier evaluator rather than as a low-level motor controller. Given an instruction $u$, the current revealed map $\mathcal{G}_t$, robot state $s_{r,t}$, and visual observation toward a candidate frontier $f$, a VLN module estimates whether visiting $f$ is relevant to the instruction. The scheduler then decides which robot should visit which frontier and whether a delayed cloud VLN correction is worth requesting. The selected waypoint or frontier is executed by the robot navigation stack.
+
+\subsection{Fog-of-War Disaster Map}
+
+Let $\mathcal{G}^\star=(\mathcal{V}^\star,\mathcal{E}^\star)$ denote the hidden topological abstraction of the disaster building. A node may represent a room, corridor segment, stairwell, exit, or other navigable region, and an edge represents traversability. The robots do not know $\mathcal{G}^\star$. At time $t$, the shared disaster brain knows only the revealed subgraph
+\begin{equation}
+    \mathcal{G}_t=(\mathcal{V}_t,\mathcal{E}_t),
+\end{equation}
+constructed from robot map-revelation feedback. The unrevealed part of the building is the fog of war. The current frontier set is
+\begin{equation}
+    \mathcal{F}_t
+    =
+    \{f\in\mathcal{V}_t: f \textrm{ borders unrevealed space}\}.
+\end{equation}
+The set $\mathcal{F}_t$ is dynamic: visiting a frontier may reveal new nodes, remove old frontiers, or discover blocked passages.
+
+For each frontier $f\in\mathcal{F}_t$, the disaster brain maintains four online quantities:
+\begin{itemize}
+    \item $I_{f,t}$: expected map information gain, namely the amount of fog likely to be revealed by visiting $f$;
+    \item $p_{f,t}$: belief that frontier $f$ leads to a victim-relevant region under instruction $u$;
+    \item $h_{f,t}$: hazard or traversal-risk belief;
+    \item $\sigma_{f,t}$: uncertainty of the local semantic interpretation.
+\end{itemize}
+These quantities are estimated online. They are not properties known from the hidden graph.
+
+The state of robot $r$ at time $t$ is denoted by $s_{r,t}$. It includes the robot location, battery state, motion status, and reachable frontiers. Let $\tau_{r,f,t}$ be the estimated travel time from robot $r$ to frontier $f$ on the revealed graph $\mathcal{G}_t$.
+
+\subsection{Device and Cloud VLN Cognition}
+
+We consider two VLN cognition sources, $\mathcal{M}=\{D,C\}$. For robot $r$ and frontier $f$, let
+\begin{equation}
+    o_{r,f,t} =
+    (I_{r,f,t}, \mathcal{G}_t, s_{r,t}, \phi_{f,t})
+\end{equation}
+denote the frontier observation package, where $I_{r,f,t}$ is the camera view or visual crop toward frontier $f$, and $\phi_{f,t}$ contains local map and semantic context such as doorway, corridor, room label, sign, smoke, or heat cues. A VLN service takes $(u,o_{r,f,t})$ as input and returns a language-conditioned frontier assessment, not a direct legged locomotion action.
+
+The device model $D$ runs onboard and continuously processes local frontier observations. It is fast and always available, but it is noisy. For a candidate frontier $f$, it produces
+\begin{equation}
+    (p^D_{r,f,t},\sigma^D_{r,f,t},g^D_{r,f,t})
+    =
+    \Psi_D(u,o_{r,f,t}),
+\end{equation}
+where $p^D_{r,f,t}$ is the estimated relevance of frontier $f$ to instruction $u$, $\sigma^D_{r,f,t}$ is model uncertainty, and $g^D_{r,f,t}$ is an optional textual rationale or waypoint hint.
+
+The cloud model $C$ is stronger but delayed and capacity-limited. Let $\hat{\ell}_t$, $C_t$, and $c_C$ denote the estimated cloud latency, available cloud inference capacity, and cloud query cost at time $t$. If a cloud query is issued for frontier $f$, the delayed response returns
+\begin{equation}
+    (p^C_{r,f,t+\ell},\sigma^C_{r,f,t+\ell},g^C_{r,f,t+\ell})
+    =
+    \Psi_C(u,o_{r,f,t}),
+\end{equation}
+where $\ell$ is the realized delay. At the query time, this response is unknown; the disaster brain only has a predictive distribution learned from local-cloud disagreement statistics. The cloud result updates the shared belief $p_{f,t}$ and uncertainty $\sigma_{f,t}$, and may change the frontier assignment, but the metric path execution remains delegated to the robot's navigation stack.
+
+\subsection{Robot Feedback Belief Update}
+
+After executing an exploration command, robot $r$ returns a feedback tuple
+\begin{equation}
+    \xi_{r,t}
+    =
+    \left(
+    \Delta\mathcal{G}_{r,t},
+    y^{\rm sem}_{r,t},
+    y^{\rm tar}_{r,t},
+    \rho_{r,t},
+    \nu_{r,t}
+    \right),
+\end{equation}
+where $\Delta\mathcal{G}_{r,t}$ is the map update, $y^{\rm sem}_{r,t}$ is semantic evidence, $y^{\rm tar}_{r,t}$ is target evidence, $\rho_{r,t}$ is safety feedback such as smoke, heat, debris, or traversal failure, and $\nu_{r,t}$ is semantic verification feedback such as whether the visited area is a corridor, room, stairwell, or exit.
+
+The disaster belief state is
+\begin{equation}
+    \mathcal{D}_t =
+    (\mathcal{G}_t,\mathcal{F}_t,\bm I_t,\bm p_t,\bm h_t,\bm \sigma_t).
+\end{equation}
+Robot feedback and returned cloud results update this state through
+\begin{equation}
+    \mathcal{D}_{t+1}
+    =
+    \Omega(
+    \mathcal{D}_{t},
+    \{\xi_{r,t}\}_{r\in\mathcal{R}},
+    \mathcal{P}_t
+    ),
+\end{equation}
+where $\mathcal{P}_t$ is the set of returned cloud responses.
+
+For the victim belief, a simple target-evidence update is Bayesian. Let $L_1(y)$ and $L_0(y)$ be the likelihood of target evidence $y$ under victim-present and victim-absent hypotheses. Then
+\begin{equation}
+    p_{f,t+1}
+    =
+    \frac{L_1(y^{\rm tar}_{r,t})p_{f,t}}
+    {L_1(y^{\rm tar}_{r,t})p_{f,t}+L_0(y^{\rm tar}_{r,t})(1-p_{f,t})}.
+    \label{eq:target_update}
+\end{equation}
+Semantic and hazard beliefs can be updated by exponential smoothing,
+\begin{subequations}
+\begin{align}
+    p_{f,t+1} &\leftarrow
+    (1-\zeta_p)p_{f,t+1}
+    +\zeta_p \hat p(y^{\rm sem}_{r,t},\nu_{r,t},u),\\
+    h_{f,t+1} &\leftarrow
+    (1-\zeta_h)h_{f,t}
+    +\zeta_h \hat h(\rho_{r,t}),\\
+    I_{f,t+1} &\leftarrow
+    \hat I(\Delta\mathcal{G}_{r,t},\mathcal{F}_{t+1}).
+\end{align}
+\label{eq:belief_update}
+\end{subequations}
+This is the learning part of the disaster brain. It is not reinforcement learning for low-level locomotion; it is online belief reinforcement of the evolving disaster scene from robot feedback.
+
+\subsection{Information Structure}
+
+The online information available at time $t$ is
+\begin{equation}
+\begin{split}
+    \mathcal{I}_t = \{&
+    \mathcal{G}_t,\mathcal{F}_t,
+    \bm I_t,\bm p_t,\bm h_t,\bm\sigma_t,
+    s_{r,t},\mathcal{F}_{r,t},\forall r,\\
+    & p^D_{r,f,t},\sigma^D_{r,f,t},\tau_{r,f,t},
+    \{\xi_{r,\tau}\}_{\tau<t},
+    \hat{\ell}_t,C_t,\mathcal{P}_t
+    \},
+\end{split}
+\end{equation}
+where $\mathcal{P}_t$ is the set of pending cloud cognition requests. The policy is required to be non-anticipative:
+\begin{equation}
+    a_t = \pi(\mathcal{I}_t).
+\end{equation}
+That is, it cannot use the hidden graph $\mathcal{G}^\star$, true victim location, future frontiers, future hazards, future observation outputs, or future network states.
+
+\subsection{Operational Tradeoff}
+
+The proposed problem is driven by three simple tradeoffs.
+\begin{enumerate}
+    \item \emph{Exploration versus safety}: visiting a frontier opens the fog of war and may detect a victim, but it may expose the robot to hazard.
+    \item \emph{Immediate local cognition versus delayed cloud correction}: the onboard model supports immediate exploration, while the cloud model may correct a wrong semantic belief after a delay.
+    \item \emph{Coordination versus duplication}: multiple robots should cover different high-value frontiers instead of repeatedly searching the same area.
+\end{enumerate}
+The cloud-device tradeoff is useful only after the physical exploration problem is clear. The robots first face a cooperative frontier assignment problem; cloud correction is requested only when better semantics can change this assignment or the wait/probe decision.
+
+\subsection{Coverage and Rescue Value}
+
+The objective is not pure map completion. In pure coverage, every unknown region must eventually be visited, so semantic belief mainly affects the order of exploration but not the final set of visited regions. In rescue-oriented exploration, the order itself is the performance metric, because reaching a victim-relevant area earlier can save time even if some low-value regions remain unexplored.
+
+We therefore separate the value of a frontier into a coverage component and a rescue component. The coverage component $I_{f,t}$ measures how much unknown map is expected to be revealed by visiting frontier $f$. The rescue component $p_{f,t}$ measures how likely frontier $f$ is to lead to a target-relevant area under instruction $u$. The algorithm balances both components: $I_{f,t}$ prevents the robots from ignoring map expansion, while $p_{f,t}$ prioritizes frontiers that are more likely to matter for search and rescue.
+
+\subsection{Online State Transition}
+
+The assignment variables are not independent across time. A selected command changes robot availability, location, battery, and the revealed map. We summarize these dynamics by
+\begin{equation}
+\begin{split}
+    (&\mathcal{D}_{t+1},\bm s_{t+1},\mathcal{P}_{t+1})\\
+    &=
+    \mathcal{T}_t(
+    \mathcal{D}_{t},\bm s_t,\mathcal{P}_{t},
+    \bm x_t,\bm z_t,\bm w_t,\omega_{t+1}),
+\end{split}
+\label{eq:state_transition}
+\end{equation}
+where $\omega_{t+1}$ collects the realized travel outcome, newly revealed map region, target and hazard observations, battery consumption, and returned cloud responses. This transition is unknown before execution and is observed only through robot feedback.
+
+\subsection{Online Objective}
+
+At each time $t$, the decision consists of three parts:
+\begin{equation}
+    a_t =
+    \left(
+    \{x_{r,f,t}\}_{r\in\mathcal{R},f\in\mathcal{F}_t},
+    \{z_{f,t}\}_{f\in\mathcal{F}_t},
+    \{w_{r,t}\}_{r\in\mathcal{R}}
+    \right),
+\end{equation}
+where $x_{r,f,t}=1$ means robot $r$ is assigned to frontier $f$, $z_{f,t}=1$ means frontier $f$ is sent to the cloud for semantic correction, and $w_{r,t}=1$ means robot $r$ waits rather than continuing safe local probing. Define the finite-horizon operating penalty as
+\begin{align}
+    \Phi_T
+    =&\ \alpha \sum_{t,r} H_{r,t}
+    + \beta \sum_{t,r} E_{r,t} \notag\\
+    &+ \eta c_C \sum_{t,f} z_{f,t}
+    + \mu \sum_t D_t^{\rm dup}.
+    \label{eq:operating_penalty}
+\end{align}
+The online cooperative exploration problem is
+\begin{subequations}
+\begin{align}
+    \min_{\pi}\quad
+    &\mathbb{E}_{\pi}
+    \left[
+    T_{\rm det}
+    + \Phi_T
+    \right] \label{p0_obj}\\
+    \textrm{s.t.}\quad
+    & a_t=\pi(\mathcal{I}_t),\quad \forall t, \label{p0_nonanticipative}\\
+    & \eqref{eq:state_transition}\ \textrm{holds},\quad \forall t, \label{p0_transition}\\
+    & \sum_{f\in\mathcal{F}_t}x_{r,f,t}\leq 1,\quad \forall r,t, \label{p0_robot}\\
+    & \sum_{r\in\mathcal{R}}x_{r,f,t}\leq 1,\quad \forall f,t, \label{p0_frontier}\\
+    & \sum_{f\in\mathcal{F}_t} z_{f,t}\leq C_t,\quad \forall t, \label{p0_capacity}\\
+    & z_{f,t}\leq \sum_{r\in\mathcal{R}}x_{r,f,t},
+    \quad \forall f,t, \label{p0_coupling}\\
+    & x_{r,f,t}=0,\quad
+    \forall r,t,\ f\notin\mathcal{F}^{\rm safe}_{r,t}, \label{p0_safety}\\
+    & x_{r,f,t}\in\{0,1\},\quad \forall r,f,t,\\
+    & z_{f,t}\in\{0,1\},\quad \forall f,t,\\
+    & w_{r,t}\in\{0,1\},\quad \forall r,t.
+\end{align}
+\label{p0}
+\end{subequations}
+where $\sum_{t,r}$ and $\sum_{t,f}$ abbreviate the corresponding sums over time, robots, and frontiers. $T_{\rm det}$ is the victim detection time, $H_{r,t}$ is the realized hazard exposure, $E_{r,t}$ is energy consumption, and $D_t^{\rm dup}$ penalizes redundant search. Constraint~\eqref{p0_transition} captures closed-loop map, robot, and cloud-response dynamics. Constraints~\eqref{p0_robot} and \eqref{p0_frontier} assign each robot to at most one frontier and discourage duplicate frontier visits. Constraint~\eqref{p0_capacity} captures limited cloud capacity. Constraint~\eqref{p0_coupling} is the key cloud-device coupling: the cloud should only spend delayed cognition on a frontier that is supported by at least one robot's exploration plan. Constraint~\eqref{p0_safety} is the safety filter.
+
+When the experimental goal is full coverage, $T_{\rm det}$ can be replaced or supplemented by the coverage completion time $T_{\rm cov}$. In the search-and-rescue setting, $T_{\rm det}$ is the primary metric and $T_{\rm cov}$ is secondary. This distinction matters: cloud semantics should improve early discovery of rescue-relevant regions, but it is not expected to dominate a purely geometric coverage planner when every cell must eventually be visited.
+
+Problem~\eqref{p0} is difficult because the future map, victim location, hazard evolution, cloud delay, and robot feedback are all unknown. Solving it as a monolithic online optimization problem would obscure the main structure. We therefore use a receding-horizon surrogate and relax the coupling constraint~\eqref{p0_coupling}. This produces two small discrete subproblems that can be solved repeatedly online: robot frontier assignment and cloud cognition allocation.
+
+\subsection{Computational Complexity}
+
+\begin{theorem}
+The offline version of problem~\eqref{p0} is NP-hard.
+\end{theorem}
+
+\begin{proof}
+Consider a special case with no cloud queries, no hazards, no semantic uncertainty, a known graph at time zero, deterministic travel times, and a fixed time budget. Each frontier has a nonnegative reward equal to its information or search value, and each reward can be collected at most once. The problem is to choose routes for multiple robots starting from a depot so as to maximize the total collected reward within the time budget. This is the team orienteering problem, which is NP-hard. Since this special case is contained in the offline version of~\eqref{p0}, the offline problem is NP-hard.
+\end{proof}
+
+This result is used only to motivate the algorithmic structure. The deployable policy below does not assume the hidden graph, future observations, or future cloud delays.
+
+\subsection{Receding-Horizon Surrogate}
+
+At each decision epoch, robot feedback first updates the belief state $\mathcal{D}_t$. The controller then builds a short-horizon deterministic surrogate using only $\mathcal{I}_t$. For clarity, we write the one-step version; the $H$-step MPC extension repeats the same structure over $\tau=t,\ldots,t+H-1$ and executes only the first action.
+
+Given $\mathcal{D}_t$, compute the travel time from robot $r$ to frontier $f$ on the revealed graph by a shortest-path routine,
+\begin{equation}
+    \tau_{r,f,t}
+    =
+    \operatorname{dist}_{\mathcal{G}_t}(s_{r,t},f),
+\end{equation}
+where Dijkstra's algorithm or A* can be used depending on the map representation. Define the one-step score of assigning robot $r$ to frontier $f$ as
+\begin{equation}
+    S_{r,f,t}
+    =
+    \lambda_I I_{f,t}
+    +\lambda_p p_{f,t}
+    -\lambda_h h_{f,t}
+    -\lambda_\tau \tau_{r,f,t}
+    -\lambda_e e_{r,f,t},
+\label{eq:score}
+\end{equation}
+where $e_{r,f,t}$ is estimated motion energy. The parameters are nonnegative and tune the emphasis on opening fog, target relevance, safety, time, and energy. Let $G_{f,t}$ be the estimated value of sending frontier $f$ to the cloud for delayed semantic correction. This value will be estimated from local-cloud disagreement and the expected consequence of changing the downstream exploration decision. Let $\mathcal{Q}_t$ denote semantic regions such as rooms, and let $\mathcal{F}_{q,t}$ be the frontiers belonging to region $q$. The coupled one-step surrogate is
+\begin{subequations}
+\begin{align}
+    \max_{\bm x_t,\bm z_t}\quad
+    &\sum_{r\in\mathcal{R}}\sum_{f\in\mathcal{F}_t}
+    S_{r,f,t}x_{r,f,t}
+    +\sum_{f\in\mathcal{F}_t}G_{f,t}z_{f,t}
+    \label{mpc_obj}\\
+    \textrm{s.t.}\quad
+    &\sum_{f\in\mathcal{F}_t}x_{r,f,t}\leq1,\quad \forall r, \label{mpc_robot}\\
+    &\sum_{r\in\mathcal{R}}x_{r,f,t}\leq1,\quad \forall f, \label{mpc_frontier}\\
+    &\sum_{r\in\mathcal{R}}\sum_{f\in\mathcal{F}_{q,t}}x_{r,f,t}\leq B_{q,t},\quad \forall q\in\mathcal{Q}_t, \label{mpc_region}\\
+    &\sum_{f\in\mathcal{F}_t}z_{f,t}\leq C_t, \label{mpc_capacity}\\
+    &z_{f,t}\leq \sum_{r\in\mathcal{R}}x_{r,f,t},\quad \forall f, \label{mpc_coupling}\\
+    &x_{r,f,t}=0,\quad \forall f\notin\mathcal{F}^{\rm safe}_{r,t}, \label{mpc_safe}\\
+    &x_{r,f,t},z_{f,t}\in\{0,1\},\quad \forall r,f .
+\end{align}
+\label{p_mpc}
+\end{subequations}
+
+The region capacity $B_{q,t}$ prevents multiple robots from redundantly searching the same room-level region in one MPC step. In the floor-plan demonstration we set $B_{q,t}=1$ for ordinary rooms, while a larger value could be used for large halls, confirmed victim regions, or team-support operations. The score in~\eqref{eq:score} also clarifies the role of the proposed method. If $\lambda_p=0$, the policy becomes a geometry-driven coverage planner that tries to open the map efficiently. If $\lambda_I=0$, the policy may over-focus on suspected target areas and miss useful map expansion. The rescue setting needs both terms: $I_{f,t}$ keeps the robots opening the fog, while $p_{f,t}$ changes the order so that rescue-relevant regions are opened earlier.
+
+The central constraint is~\eqref{mpc_coupling}. Without it, the cloud would solve a separate information acquisition problem and might query a frontier that no robot can use soon. With it, cloud cognition is tied to physical exploration. This is the constraint we relax to obtain two classical subproblems.
+
+\subsection{Lagrangian Decomposition}
+
+Introduce a nonnegative multiplier $\lambda_{f,t}$ for each coupling constraint $z_{f,t}-\sum_r x_{r,f,t}\leq 0$. At iteration $k$, the partial Lagrangian of~\eqref{p_mpc} separates as
+\begin{equation}
+\begin{split}
+    \mathcal{L}_t(\bm x_t,\bm z_t,\bm\lambda_t^k)
+    =
+    &\sum_{r,f}
+    \left(S_{r,f,t}+\lambda^k_{f,t}\right)x_{r,f,t}\\
+    &+
+    \sum_f
+    \left(G_{f,t}-\lambda^k_{f,t}\right)z_{f,t}.
+\end{split}
+\label{eq:lagrangian}
+\end{equation}
+The multiplier $\lambda_{f,t}$ acts as a frontier price. If the cloud wants to query frontier $f$ but no robot is assigned to it, the price increases. A larger price makes $f$ more attractive to the robot assignment subproblem and less attractive to the cloud-query subproblem. This gives a direct operational interpretation to the dual update.
+
+For fixed multipliers, the robot exploration subproblem is
+\begin{subequations}
+\begin{align}
+    \max_{\bm x_t}\quad
+    &\sum_{r\in\mathcal{R}}\sum_{f\in\mathcal{F}_t}
+    \left(S_{r,f,t}+\lambda^k_{f,t}\right)x_{r,f,t}
+    \label{p1_obj}\\
+    \textrm{s.t.}\quad
+    &\sum_{f\in\mathcal{F}_t}x_{r,f,t}\leq1,\quad \forall r, \label{p1_robot}\\
+    &\sum_{r\in\mathcal{R}}x_{r,f,t}\leq1,\quad \forall f, \label{p1_frontier}\\
+    &\sum_{r\in\mathcal{R}}\sum_{f\in\mathcal{F}_{q,t}}x_{r,f,t}\leq B_{q,t},\quad \forall q\in\mathcal{Q}_t, \label{p1_region}\\
+    &x_{r,f,t}=0,\quad \forall f\notin\mathcal{F}^{\rm safe}_{r,t}, \label{p1_safe}\\
+    &x_{r,f,t}\in\{0,1\},\quad \forall r,f .
+\end{align}
+\label{p1}
+\end{subequations}
+This is a maximum-weight bipartite matching or linear assignment problem on the current revealed map. It can be solved by the Hungarian algorithm for dense bipartite instances, or by min-cost max-flow when additional capacity, reachability, or safety constraints are included. In the $H$-step MPC version, this subproblem becomes a shortest-path or orienteering problem on a time-expanded graph.
+
+For fixed multipliers, the cloud cognition subproblem is
+\begin{subequations}
+\begin{align}
+    \max_{\bm z_t}\quad
+    & \sum_{f\in\mathcal{F}_t}
+    \left(G_{f,t}-\lambda^k_{f,t}\right)z_{f,t}
+    \label{p2_obj}\\
+    \textrm{s.t.}\quad
+    & \sum_{f\in\mathcal{F}_t} z_{f,t} \leq C_t, \label{p2_cap}\\
+    & z_{f,t}\in\{0,1\},\quad \forall f.
+\end{align}
+\label{p2}
+\end{subequations}
+With homogeneous cloud requests,~\eqref{p2} is solved by selecting the top-$C_t$ positive values of $G_{f,t}-\lambda^k_{f,t}$. With heterogeneous request sizes or deadlines, it becomes a small 0--1 knapsack problem.
+
+After solving the two subproblems, the multipliers are updated by
+\begin{equation}
+    \lambda^{k+1}_{f,t}
+    =
+    \left[
+    \lambda^k_{f,t}
+    +
+    \rho_k
+    \left(
+    z^k_{f,t}-\sum_{r\in\mathcal{R}}x^k_{r,f,t}
+    \right)
+    \right]^+,
+\label{eq:subgradient}
+\end{equation}
+where $\rho_k$ is a stepsize. The term in parentheses is the violation of the relaxed coupling constraint. Thus, the iteration tries to remove unsupported cloud queries and encourage robot support for high-value cognition.
+
+\subsection{Cloud Cognition Value}
+
+The cloud-value term $G_{f,t}$ should measure the operational value of correcting the local VLN belief at frontier $f$, not merely the uncertainty of that belief. Let $\tilde p^C_{f,t+\ell}$ be a predicted cloud-corrected belief after delay $\ell$, sampled from historical local-cloud disagreement or from a calibrated uncertainty model. Define the belief-correction magnitude
+\begin{equation}
+    R_{f,t}=\lambda_p\left|p^D_{f,t}-\tilde p^C_{f,t+\ell}\right|.
+\end{equation}
+Let
+\begin{equation}
+    B_{f,t}=\beta\,\sigma_{f,t}(1+h_{f,t})(1+I_{f,t})
+\end{equation}
+be a consequence score that is larger when the frontier is uncertain, risky, and likely to reveal useful space. The delayed cloud cognition value is
+\begin{equation}
+\begin{split}
+    G_{f,t}
+    =
+    \mathbb{E}\!\left[
+    B_{f,t}R_{f,t}
+    \mid\mathcal{I}_t
+    \right]
+    -D_f(\hat{\ell}_t)-c_C ,
+\end{split}
+\label{eq:cloud_value}
+\end{equation}
+where $D_f(\hat{\ell}_t)$ penalizes cloud latency and $c_C$ is the query cost. A positive $G_{f,t}$ means that cloud correction is expected to be useful before it becomes stale.
+
+This definition can be refined by using assignment sensitivity. For a frontier already selected by the robot subproblem, one can compute the matching margin obtained by excluding that frontier. For an unselected frontier, one can compute the promotion margin obtained by forcing it into the matching. In both cases, $G_{f,t}$ can be multiplied by the probability that the sampled cloud correction crosses the corresponding margin. The Lagrangian framework does not depend on the particular estimator; it only requires an online value $G_{f,t}$ that is conditioned on $\mathcal{I}_t$.
+
+\begin{proposition}
+If $G_{f,t}\leq 0$ and $\lambda_{f,t}\geq0$, then frontier $f$ is never selected by the homogeneous cloud subproblem~\eqref{p2}.
+\end{proposition}
+
+\begin{proof}
+The cloud coefficient of frontier $f$ in~\eqref{p2} is $G_{f,t}-\lambda_{f,t}$. If $G_{f,t}\leq0$ and $\lambda_{f,t}\geq0$, then this coefficient is nonpositive. Since cloud capacity is an upper-bound constraint and $z_{f,t}$ is binary, selecting such a request cannot improve the objective.
+\end{proof}
+
+The proposition captures the intended behavior. A stronger cloud model is not useful merely because it is stronger. It is useful only when the expected decision value exceeds delay, cost, and the current frontier price.
+
+%-------------------------------------------------------------------------------------------------
+\section{Algorithm Design}\label{sec:algorithm}
+
+The proposed method deliberately avoids solving \eqref{p0} as one large online integer program. Instead, Algorithm~\ref{alg:update} updates the disaster belief state from robot feedback, and Algorithm~\ref{alg:index} solves the current MPC surrogate by Lagrangian decomposition. The outer wrapper is a belief-state receding-horizon controller: at every time slot, it updates the belief state, builds the current short-horizon surrogate, runs a few primal-dual iterations, executes only the first exploration command and cloud-query decision, and repeats after new robot feedback arrives.
+
+\subsection{Cloud-Value Estimation}
+
+The exact distribution of the cloud-corrected belief is not available online. We therefore estimate $G_{f,t}$ in~\eqref{eq:cloud_value} by sampling possible cloud-updated beliefs from a predictive model. Let
+\begin{equation}
+    \tilde p^{C,f,s}_{t+\ell},
+    \quad s=1,2,\dots,S,
+\end{equation}
+be $S$ samples of the cloud correction for frontier $f$ conditioned on $\mathcal{I}_t$. These samples can be generated from historical cloud-local disagreement statistics, calibration data, or a learned uncertainty model. Let
+\begin{equation}
+    R^s_{f,t}=\lambda_p\left|p^D_{f,t}-\tilde p^{C,f,s}_{t+\ell}\right|.
+\end{equation}
+The sampled cloud cognition value is
+\begin{equation}
+\begin{split}
+    \hat G_{f,t}
+    =
+    &
+    \frac{1}{S}
+    \sum_{s=1}^{S}
+    \left[
+    B_{f,t}R^s_{f,t}
+    \right]
+    -D_f(\hat{\ell}_t)-c_C .
+\end{split}
+\label{eq:sample_cloud_value}
+\end{equation}
+In addition, the implementation can compute an estimated decision-change probability
+\begin{equation}
+    P^{\rm ch}_{f,t}
+    =
+    \frac{1}{S}
+    \sum_{s=1}^{S}
+    \mathbf{1}
+    \left[
+    R^s_{f,t}>\delta_{f,t}
+    \right].
+\end{equation}
+Here $\delta_{f,t}$ is an optional assignment-sensitivity margin, such as an exclusion margin for selected frontiers or a promotion margin for unselected frontiers. If $P^{\rm ch}_{f,t}$ is close to zero, the cloud result is unlikely to change the downstream decision, and the query can be suppressed even if local semantic uncertainty is high.
+
+\subsection{Waiting Versus Asynchronous Query}
+
+After a cloud request is selected for a frontier assigned to robot $r$, the robot may either wait for the response or continue with local low-risk behavior while the response is pending. Waiting is useful only when acting before the response would destroy most of the value of cloud correction. In the prototype, we use the threshold rule
+\begin{equation}
+    w_{r,t}
+    =
+    \mathbf{1}
+    \left[
+    \hat G_{f(r),t}>\epsilon_G,\
+    P^{\rm ch}_{f(r),t}>\epsilon_{\rm wait},\
+    J^{\rm probe}_{r,t}>\theta_{\rm wait}
+    \right],
+\end{equation}
+where $f(r)$ is the frontier currently assigned to robot $r$ and $J^{\rm probe}_{r,t}$ estimates the risk or irreversibility of probing before the cloud result arrives. Otherwise, the query is asynchronous and the robot continues safe local exploration.
+
+\subsection{Safety Denial}
+
+The safety filter in \eqref{p0_safety} is implemented before any semantic command is sent to the robot. Let $A_{r,f,t}\in\{0,1\}$ indicate whether frontier $f$ is allowable for robot $r$ at time $t$. A simple rule is
+\begin{equation}
+    A_{r,f,t}
+    =
+    \begin{cases}
+    1, & h_{f,t}\leq \bar h,\\
+    1, & h_{f,t}>\bar h \textrm{ and } p_{f,t}\geq \bar p,\\
+    0, & \textrm{otherwise}.
+    \end{cases}
+\end{equation}
+Thus, a high-risk frontier is denied unless its victim-relevance belief is sufficiently high. Denied actions are replaced by safe probing or hold-position commands. This mechanism protects the robot-level emergency operation without requiring the optimizer to model every low-level safety reflex.
+
+\begin{algorithm}[t]
+\caption{Robot-Feedback Belief Update}
+\label{alg:update}
+\KwIn{Previous belief state $\mathcal{D}_t$, robot feedback $\{\xi_{r,t}\}_{r\in\mathcal{R}}$, returned cloud results $\mathcal{P}_t$}
+\KwOut{Updated belief state $\mathcal{D}_{t+1}$}
+Fuse robot observations into the partial map $\mathcal{G}_{t+1}$\;
+Resolve returned cloud semantic corrections in $\mathcal{P}_t$\;
+\For{each visited or affected frontier $f$}{
+    Extract map, semantic, target, and risk evidence from $\xi_{r,t}$\;
+    Update victim belief by \eqref{eq:target_update}\;
+    Update semantic, hazard, and information-gain beliefs by \eqref{eq:belief_update}\;
+}
+Generate the current candidate frontier set $\mathcal{F}_{t+1}$\;
+\Return{$\mathcal{D}_{t+1}=(\mathcal{G}_{t+1},\mathcal{F}_{t+1},\bm I_{t+1},\bm p_{t+1},\bm h_{t+1},\bm \sigma_{t+1})$}\;
+\end{algorithm}
+
+\begin{algorithm}[t]
+\caption{Lagrangian-Decomposed MPC Step}
+\label{alg:index}
+\KwIn{Information state $\mathcal{I}_t$, belief state $\mathcal{D}_t$, capacity $C_t$, iteration budget $K$, stepsizes $\{\rho_k\}$}
+\KwOut{Frontier assignments $\{x_{r,f,t}\}$, cloud queries $\{z_{f,t}\}$, and wait decisions $\{w_{r,t}\}$}
+Apply the safety filter and compute shortest-path distances $\tau_{r,f,t}$ on $\mathcal{G}_t$\;
+Compute robot scores $S_{r,f,t}$ by \eqref{eq:score}\;
+Sample predictive cloud VLN corrections and compute $\hat G_{f,t}$ by \eqref{eq:sample_cloud_value} and optional $P^{\rm ch}_{f,t}$\;
+Initialize $\lambda^0_{f,t}$ from the previous MPC step or set $\lambda^0_{f,t}=0$\;
+\For{$k=0,1,\ldots,K-1$}{
+    Solve the robot assignment subproblem \eqref{p1} with prices $\lambda^k_{f,t}$\;
+    Solve the cloud-query subproblem \eqref{p2} with prices $\lambda^k_{f,t}$\;
+    Update $\lambda^{k+1}_{f,t}$ by \eqref{eq:subgradient} for all $f\in\mathcal{F}_t$\;
+}
+Let $(\bm x_t,\bm z_t)$ be the final primal decision after $K$ iterations\;
+For each robot assigned to a queried frontier, set $w_{r,t}$ by the waiting threshold rule\;
+\Return{$\{x_{r,f,t}\}$, $\{z_{f,t}\}$, and $\{w_{r,t}\}$}\;
+\end{algorithm}
+
+The complete online controller is then straightforward. At time $t$, it first calls Algorithm~\ref{alg:update} to update $\mathcal{D}_t$ using robot feedback and returned cloud results. It then calls Algorithm~\ref{alg:index} to coordinate robot exploration and cloud cognition through frontier prices. Robots assigned to unqueried frontiers execute the local exploration command immediately. Robots assigned to queried frontiers either wait or continue safe probing according to $w_{r,t}$. Robots that do not receive a high-value or cloud-supported frontier are not forced to stop; they execute a device-only local-probing command toward a safe, non-duplicate frontier region when one is reachable. This is a non-clairvoyant MPC scheme: all samples, beliefs, delays, values, and prices are conditioned on $\mathcal{I}_t$, and only the first action is executed before re-planning.
+
+\subsection{Non-Clairvoyant Evaluation and Hindsight Bound}
+
+The main evaluation should be non-clairvoyant. That is, the algorithm is run exactly as it would be deployed: at time $t$, it uses only $\mathcal{I}_t$, predicted cloud-local disagreement, estimated latency, and the current partial disaster map. The primary comparison is therefore against online baselines, not against a clairvoyant benchmark.
+
+For diagnosis, one may additionally define a hindsight upper bound. This benchmark knows the complete realization of the episode, including the target location, future frontiers, and realized cloud delays. It is not implementable in practice, and it should not be presented as the problem solved by the proposed method. Its purpose is only to quantify the price of online uncertainty and delayed cognition. Following the style of resource optimization, one may construct a time-expanded graph where each column corresponds to a robot trajectory together with a sequence of cognition requests.
+
+Let $\mathcal{K}_r$ be the set of feasible columns for robot $r$. For $k\in\mathcal{K}_r$, let $Q_{rk}$ be the realized utility of the column, including detection time reward, hazard penalty, cognition cost, and energy cost. Let $a_{rkft}=1$ if column $k$ of robot $r$ searches frontier $f$ at time $t$, and let $c_{rkt}=1$ if it uses one unit of cloud cognition capacity at time $t$. The hindsight master problem is
+\begin{subequations}
+\begin{align}
+    \max_{\bm x,\bm d}\quad
+    &\sum_{r\in\mathcal{R}}\sum_{k\in\mathcal{K}_r} Q_{rk}x_{rk}
+    -\lambda\sum_{f\in\mathcal{F}}d_f \label{p3_obj}\\
+    \textrm{s.t.}\quad
+    &\sum_{k\in\mathcal{K}_r}x_{rk}\leq 1,
+    \quad \forall r\in\mathcal{R}, \label{p3_one}\\
+    &\sum_{r\in\mathcal{R}}\sum_{k\in\mathcal{K}_r}
+    c_{rkt}x_{rk}\leq C_t,
+    \quad \forall t\in\mathcal{T}, \label{p3_cap}\\
+    &\sum_{r\in\mathcal{R}}\sum_{k\in\mathcal{K}_r}
+    \sum_{t\in\mathcal{T}}a_{rkft}x_{rk}
+    \leq 1+d_f,
+    \quad \forall f\in\mathcal{F}, \label{p3_dup}\\
+    &x_{rk}\in\{0,1\},\quad d_f\geq0.
+    \label{p3_binary}
+\end{align}
+\label{p3}
+\end{subequations}
+Constraint~\eqref{p3_one} selects at most one trajectory column for each robot. Constraint~\eqref{p3_cap} enforces cloud cognition capacity. Constraint~\eqref{p3_dup} permits repeated search of a frontier but penalizes it through $d_f$. For large instances, the same formulation suggests a column generation algorithm: the restricted master problem chooses among generated columns, and the pricing subproblem produces robot trajectories with negative reduced cost in the time-expanded graph.
+
+The online algorithm is first evaluated by practical metrics and online baselines. The hindsight bound is reported only as a secondary diagnostic gap. This avoids giving the impression that the deployable scheduler has access to future building structure or future cloud responses.
+
+%-------------------------------------------------------------------------------------------------
+\section{Experimental Design}\label{sec:experiments}
+
+The intended evaluation contains both simulation and small-scale robot experiments.
+
+\subsection{Research Questions}
+
+The experiments should answer the following questions.
+\begin{enumerate}
+    \item Does delayed semantic correction reduce time to victim detection compared with local-only, cloud-only, fixed-period, and uncertainty-only strategies?
+    \item Does the proposed method open rescue-relevant regions earlier, even when full coverage completion time is similar to strong geometric exploration baselines?
+    \item Is the benefit of cloud VLN mainly explained by priced cloud-exploration coupling, rather than by average model accuracy?
+    \item How much does robot-feedback belief update improve downstream search decisions?
+    \item How robust is the scheduler to cloud latency, capacity reduction, and temporary communication loss?
+    \item Under what latency and risk levels should a robot wait for cloud cognition rather than continue safe local probing?
+\end{enumerate}
+
+\subsection{Simulation}
+
+The simulation environment should include unknown multi-room and multi-floor indoor scenes. At each episode, the target is specified by a language instruction rather than by coordinates. Examples include ``find a trapped person near the stairwell'', ``search for a person wearing red'', and ``find the emergency exit''. The simulator should expose semantic frontiers, hazards, communication delay traces, and cloud capacity.
+
+We use two complementary simulation layers. The graph simulator is used for repeated numerical evaluation because it can generate many random hidden-building episodes. A floor-plan and 3D building visualizer is used for qualitative validation: it renders the same non-clairvoyant RescueBrain trajectory as walls, corridors, fog-of-war cells, smoke/risk regions, cloud-query beams, and robot trails inside a building-like scene. This visual layer is not a separate algorithm; it is an adapter from the same frontier/belief/distance interface used by the optimizer. Each qualitative frame is replayable by its trace index, which helps ensure that visual examples correspond to exact optimizer decisions rather than manually drawn scenes. For auditability, each replay frame also stores the optimizer's robot assignment variables $x_{r,f,t}$, cloud-query variables $z_{f,t}$, frontier prices $\lambda_{f,t}$, and net cloud cognition scores $G_{f,t}-\lambda_{f,t}$. The 3D viewer renders these quantities directly as assignment lines, cloud beams, and an algorithm trace panel.
+
+The main baselines are:
+\begin{itemize}
+    \item Nearest frontier: each robot visits the closest frontier.
+    \item Greedy information gain: robots visit frontiers with the largest expected map revelation.
+    \item Coordinated frontier assignment: robots solve \eqref{p1} without cloud queries.
+    \item Local-only semantic exploration: robots use onboard semantic beliefs and never query the cloud.
+    \item Cloud-only waiting: robots query and wait at assigned frontiers whenever cloud capacity permits.
+    \item Fixed-period query: cloud correction is requested every fixed number of steps.
+    \item Uncertainty-only query: cloud correction is requested when local uncertainty is high, regardless of assignment impact.
+\end{itemize}
+
+A hindsight upper bound with complete future information can be added as a diagnostic reference, but it is not treated as an online baseline.
+
+The primary metrics are success rate, time to detection, and cumulative rescue value discovered over time. The secondary coverage metrics are explored-area ratio, time to reach a fixed coverage threshold, and full coverage completion time. Other metrics include path efficiency, cumulative hazard exposure, number of cloud requests, decision-change rate after cloud responses, duplicate search, energy consumption, and hindsight gap. We also report the frequency of unsupported cloud requests, because the proposed insight predicts that frontier prices should reduce cognition spent on frontiers that the robots cannot use soon.
+
+\subsection{Preliminary Graph-Based Results}
+
+Table~\ref{tab:sim_results} reports a preliminary graph-based experiment with 80 random hidden-building episodes, three robots, 16 rooms, and a horizon of 80 slots. The result should be read as an algorithmic sanity check rather than a final system benchmark. Compared with coordinated assignment without cloud cognition, RescueBrain-MPC improves detection time and slightly lowers risk while using about two cloud calls per episode on average. Compared with uncertainty-only cloud calls, RescueBrain-MPC avoids many low-value queries because it prices cloud cognition against the current physical exploration plan.
+
+\input{table-sim_results}
+
+Table~\ref{tab:ablation_results} reports the corresponding ablation study. Removing the rescue-value term turns the policy into a coverage-oriented explorer: it opens more map earlier, but detects victims much later. Removing the coverage term over-focuses on suspected semantic targets and loses useful map expansion. Removing the cloud-exploration coupling makes the scheduler query the cloud more aggressively; this can slightly reduce detection time, but it consumes substantially more cloud capacity and gives a worse resource-aware objective.
+
+\input{table-ablation_results}
+
+The implemented ablations are:
+\begin{itemize}
+    \item No rescue value: set $\lambda_p=0$, reducing the policy to geometry-driven coverage.
+    \item No coverage value: set $\lambda_I=0$, testing whether the policy over-focuses on semantic target belief.
+    \item No cloud-exploration coupling: use uncertainty to select cloud requests without frontier prices.
+\end{itemize}
+
+The main sensitivity studies should vary cloud latency, cloud capacity, device/cloud semantic accuracy gap, hazard growth rate, and the safety weight $\alpha$. These studies directly expose the tradeoff boundary: when cloud cognition is fast or high-value, waiting should be preferred; when cloud cognition is slow, capacity-limited, or unlikely to change the decision, the scheduler should prefer immediate safe local action.
+
+\subsection{Implementation Path}
+
+The first simulation prototype can use a graph-based disaster scene. Nodes correspond to rooms, corridors, stairwells, exits, and hazardous areas; edges correspond to traversable passages. The true graph is hidden from the robots and revealed only through exploration. Each node has a latent semantic type, hazard level, and target relevance to the instruction. Local VLN produces noisy language-grounded beliefs, whereas cloud VLN produces better calibrated beliefs after a stochastic delay.
+
+In a richer simulator, the abstract feedback streams can be instantiated by concrete sensors: LiDAR or depth simulation generates $\Delta\mathcal{G}_{r,t}$ and frontiers, camera-based perception generates $y^{\rm sem}_{r,t}$, life-detection simulation generates $y^{\rm tar}_{r,t}$ with detection and false-alarm probabilities, and hazard simulation generates $y^{\rm risk}_{r,t}$. This keeps the optimization model clean while still allowing visually intuitive fog-of-war demonstrations.
+
+After the graph-based prototype validates the optimization idea, the same scheduler can be connected to Habitat, Isaac Sim, or a ROS-based quadruped stack. In this second stage, frontiers, travel-time estimates, semantic evidence, target evidence, and hazard estimates come from SLAM, perception, and local planning, while the scheduler remains unchanged.
+
+\subsection{Robot Experiment}
+
+A small real-world experiment can be conducted with one or two quadruped robots in an office or corridor environment. The objective is not to demonstrate a production firefighting system, but to validate the scheduling principle. We should test three conditions: normal cloud latency, degraded cloud latency, and temporary disconnection. The expected behavior is that the proposed scheduler requests cloud cognition mainly when the cloud value is supported by the robot exploration plan, and degrades gracefully to local navigation when delayed cognition has low value.
+
+%-------------------------------------------------------------------------------------------------
+\section{Conclusion}
+
+We have formulated emergency cloud-device VLN as cloud-assisted cooperative fog-of-war exploration. The key insight is that the system should not blindly sweep the whole building with a stronger remote navigator. Instead, it should open the unknown map in an order that is valuable for search and rescue. The proposed decoupling relaxes the coupling between robot exploration and cloud cognition, yielding a robot assignment subproblem and a cloud-query subproblem coordinated by frontier prices inside a non-clairvoyant MPC controller. Future work will instantiate the abstract feedback streams with concrete sensors, implement the hindsight upper bound for diagnosis, and validate the method in simulation and real robot experiments.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

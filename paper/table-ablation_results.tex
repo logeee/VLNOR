@@ -1,0 +1,18 @@
+\begin{table}[t]
+    \centering
+    \scriptsize
+    \setlength{\tabcolsep}{3pt}
+    \caption{Ablation study of RescueBrain-MPC. Detection time is reported with 95\% confidence intervals.}
+    \label{tab:ablation_results}
+    \begin{tabular}{lcccc}
+        \toprule
+        Variant & Succ. & Det. time & Obj. & Cloud\\
+        \midrule
+        Full & 0.96 & 13.19$\pm$3.68 & 23.24 & 2.24\\
+        No coupling & 0.94 & 14.80$\pm$4.52 & 26.89 & 5.09\\
+        No rescue value & 0.42 & 55.27$\pm$8.93 & 65.01 & 0.00\\
+        No coverage value & 0.62 & 36.98$\pm$9.07 & 40.96 & 0.00\\
+        No cloud & 0.93 & 15.57$\pm$4.87 & 24.14 & 0.00\\
+        \bottomrule
+    \end{tabular}
+\end{table}

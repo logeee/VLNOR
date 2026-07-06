@@ -1,0 +1,23 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local external checkouts and browser profiles
+external/
+results/*
+!results/.gitkeep
+results/edge-shot-profile*/
+results/*profile*/
+
+# LaTeX build artifacts
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.pdf
+*.synctex.gz
+*.toc
+paper/build/
